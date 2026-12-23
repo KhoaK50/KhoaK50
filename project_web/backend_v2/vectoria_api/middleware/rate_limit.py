@@ -6,14 +6,16 @@ from vectoria_api.config import JWT_SECRET_KEY
 
 def get_user_id():
     # If user has a valid JWT, rate limit by user_id
-    if 'Authorization' in request.headers:
+    if JWT_SECRET_KEY and 'Authorization' in request.headers:
         auth_header = request.headers['Authorization']
         if auth_header.startswith('Bearer '):
-            token = auth_header.split(' ')[1]
+            token = auth_header.split(' ', 1)[1]
             try:
                 data = jwt.decode(token, JWT_SECRET_KEY, algorithms=['HS256'])
-                return str(data.get('user_id'))
-            except:
+                user_id = data.get('user_id')
+                if user_id is not None:
+                    return str(user_id)
+            except jwt.PyJWTError:
                 pass
     # Otherwise, fallback to IP
     return get_remote_address()

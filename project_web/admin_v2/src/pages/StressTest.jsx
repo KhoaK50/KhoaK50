@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Play, Square, RefreshCw, Zap, AlertTriangle, Clock, Activity, Target, Users, ShieldAlert, TrendingUp } from 'lucide-react';
+import { Square, RefreshCw, Zap, AlertTriangle, Clock, Activity, Target, ShieldAlert, TrendingUp } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { API_BASE_URL } from '../config/api';
 
@@ -229,7 +229,7 @@ export default function StressTest() {
       } else {
         alert(data.error || 'Không thể bắt đầu stress test.');
       }
-    } catch (err) {
+    } catch {
       alert('Lỗi kết nối đến Backend.');
     } finally {
       setStartLoading(false);

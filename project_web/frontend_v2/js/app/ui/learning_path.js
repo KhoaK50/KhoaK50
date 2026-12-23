@@ -3248,7 +3248,10 @@ window.openPathDetail = function(pathObjOrId, containerOverrideId) {
     
     if (!window._pathTasksSyncing && !pathObj._syncedFromServer) {
         const token = getAuthToken();
-        const API = window.App?.API_BASE || 'http://127.0.0.1:5000';
+        const API = (window.App && window.App.API_BASE) ||
+                    ((location.hostname === '127.0.0.1' || location.hostname === 'localhost')
+                      ? 'http://127.0.0.1:5000'
+                      : 'https://visualization-rr5v.onrender.com');
         if (token) {
             window._pathTasksSyncing = true;
             fetch(`${API}/api/path/tasks?path_id=${pathId}`, {
@@ -3705,9 +3708,27 @@ window.deletePath = function(pathId) {
     const API = (window.App && window.App.API_BASE) || 
                 (location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? 'http://127.0.0.1:5000' : 'https://visualization-rr5v.onrender.com');
     const token = getAuthToken();
+    if (!token) {
+        if (typeof window.showToast === 'function') {
+            window.showToast('Đã xóa lộ trình thành công.', 'info');
+        }
+        if (typeof renderLearningPathWorkspace === 'function') {
+            var cnt = document.getElementById('dd-content');
+            if (cnt) {
+                renderLearningPathWorkspace(cnt);
+                return;
+            }
+        }
+        if (typeof fetchAndRenderPaths === 'function') {
+            fetchAndRenderPaths(true);
+        } else {
+            window.location.reload();
+        }
+        return;
+    }
+
     const userId = getUserId();
-    const headers = {};
-    if (token) headers['Authorization'] = 'Bearer ' + token;
+    const headers = { 'Authorization': 'Bearer ' + token };
     
     fetch(`${API}/api/path/delete/${encodeURIComponent(pathId)}${userId ? `?user_id=${encodeURIComponent(userId)}` : ''}`, { 
         method: 'DELETE',

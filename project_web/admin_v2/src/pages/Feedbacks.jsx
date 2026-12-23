@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Mail, CheckCircle, Clock, Send, AlertCircle, RefreshCw } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 
@@ -11,7 +11,7 @@ export default function Feedbacks() {
   const [replyMessage, setReplyMessage] = useState('');
   const [replying, setReplying] = useState(false);
 
-  const fetchFeedbacks = async () => {
+  const fetchFeedbacks = useCallback(async () => {
     try {
       setLoading(true);
       const token = localStorage.getItem('adminAuth');
@@ -31,20 +31,21 @@ export default function Feedbacks() {
       setFeedbacks(data);
       
       // Update selected feedback if it's currently open
-      if (selectedFeedback) {
-        const updated = data.find(f => f.id === selectedFeedback.id);
-        if (updated) setSelectedFeedback(updated);
-      }
+      setSelectedFeedback((prev) => {
+        if (!prev) return null;
+        const updated = data.find((f) => f.id === prev.id);
+        return updated || prev;
+      });
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchFeedbacks();
-  }, []);
+  }, [fetchFeedbacks]);
 
   const handleReply = async () => {
     if (!replyMessage.trim() || !selectedFeedback) return;

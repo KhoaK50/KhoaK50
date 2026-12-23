@@ -1,12 +1,12 @@
-import sqlite3
 import os
 import requests
 import threading
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify
-import base64
 import psycopg2
 from vectoria_api.database import get_db_connection, release_db_connection
+from vectoria_api.core.errors import internal_error_response
+from vectoria_api.middleware.rate_limit import limiter
 
 
 contact_bp = Blueprint("contact", __name__)
@@ -15,6 +15,8 @@ from vectoria_api.config import DB_URL
 
 # 2. HÀM KHỞI TẠO BẢNG (Chạy 1 lần để tạo cấu trúc)
 def init_postgres_db():
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -34,13 +36,21 @@ def init_postgres_db():
         c.execute("ALTER TABLE feedbacks ADD COLUMN IF NOT EXISTS replied_at TIMESTAMP;")
         
         conn.commit()
-        release_db_connection(conn)
         print(">> [Database] Feedbacks table ready.")
     except Exception as e:
+        if conn is not None:
+            conn.rollback()
         print(f">> [Database Error] {e}")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 # 3. HÀM LƯU TIN NHẮN VÀO DB
 def save_to_postgres(name, email, message):
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -49,10 +59,16 @@ def save_to_postgres(name, email, message):
             (name, email, message)
         )
         conn.commit()
-        release_db_connection(conn)
         print(">> [PostgreSQL] Đã lưu Data thành công!")
     except Exception as e:
+        if conn is not None:
+            conn.rollback()
         print(f">> [PostgreSQL Error] Lỗi lưu Data: {e}")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 threading.Thread(target=init_postgres_db, daemon=True).start()
 
@@ -98,6 +114,7 @@ def send_auto_reply(user_email, user_name, user_message):
 
 # --- 3. API CHÍNH (Đã xóa phụ thuộc Lark & Google) ---
 @contact_bp.route("/api/contact", methods=["POST"])
+@limiter.limit("10 per minute")
 def handle_contact():
     try:
         user_name = request.form.get("user_name", "Ẩn danh")
@@ -128,5 +145,4 @@ def handle_contact():
         return jsonify({"status": "success", "message": "Đã gửi thành công"}), 200
 
     except Exception as e:
-        print(f">> [CRITICAL ERROR] {e}")
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="contact.handle_contact")

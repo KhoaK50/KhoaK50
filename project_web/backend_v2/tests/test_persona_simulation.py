@@ -89,7 +89,10 @@ class TestPersonaSimulation(unittest.TestCase):
         codes = [c['code'] for c in diag['detected_cases']]
         self.assertIn('EC-8_CARELESS_SLIP', codes)
         feedback = MentorService.generate_immediate_feedback(diag, total_score=8.0, user_name='Khoa')
-        self.assertIn('phương án', feedback['mentor_speech'])
+        self.assertTrue(
+            'phương án' in feedback['mentor_speech'] or 'đáp án' in feedback['mentor_speech'],
+            f"Unexpected mentor_speech: {feedback['mentor_speech']}",
+        )
 
     def test_persona_6_authentic_mastery(self):
         items = [

@@ -2,12 +2,14 @@ import os
 from dotenv import load_dotenv
 load_dotenv()
 
-from flask import Flask, request, jsonify
+from flask import Flask, g, request, jsonify
 from flask_cors import CORS
 from flask_socketio import SocketIO, emit, join_room, leave_room
+import uuid
 
 from vectoria_api.routes import register_blueprints
 from vectoria_api.config import HOST, PORT, DEBUG, JWT_SECRET_KEY, ADMIN_SECRET_KEY
+from vectoria_api.core.errors import internal_error_response
 import sys
 
 if not DEBUG and (not JWT_SECRET_KEY or not ADMIN_SECRET_KEY):
@@ -26,8 +28,23 @@ rooms_state = {}
 
 
 def create_app():
-    print(">> FORCE UPDATE VERCEL V1")
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
+
+    @app.before_request
+    def _assign_request_id():
+        incoming = request.headers.get("X-Request-Id", "").strip()[:64]
+        g.request_id = incoming if incoming else uuid.uuid4().hex[:12]
+
+    @app.after_request
+    def _attach_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        req_id = getattr(g, "request_id", None)
+        if req_id:
+            response.headers.setdefault("X-Request-Id", req_id)
+        return response
 
     # Cấu hình CORS
     from vectoria_api.config import ALLOWED_ORIGINS
@@ -94,34 +111,30 @@ app = create_app()
 @app.errorhandler(Exception)
 def handle_global_error(error):
     from werkzeug.exceptions import HTTPException
-    import traceback
-    import uuid
     if isinstance(error, HTTPException):
         return jsonify({"error": error.description}), error.code
-    
-    req_id = str(uuid.uuid4())
-    print(f"[ERROR {req_id}] {str(error)}")
-    traceback.print_exc()
-    return jsonify({
-        "error": "Lỗi hệ thống nội bộ, vui lòng thử lại sau.",
-        "request_id": req_id
-    }), 500
+    return internal_error_response(error, envelope="error", context="global_error_handler")
 
 
 
 @socketio.on("join")
 def on_join(data):
+    if not isinstance(data, dict):
+        return
     token = data.get("token")
     if not token:
         emit("error", {"msg": "Authentication required. Vui lòng đăng nhập."})
         return
-    
+
+    if not JWT_SECRET_KEY:
+        emit("error", {"msg": "Authentication service is not configured."})
+        return
+
     try:
-        from vectoria_api.config import JWT_SECRET_KEY
         import jwt
         decoded = jwt.decode(token, JWT_SECRET_KEY, algorithms=["HS256"])
-        user_id = decoded.get("user_id")
-    except Exception as e:
+        _user_id = decoded.get("user_id")
+    except jwt.PyJWTError:
         emit("error", {"msg": "Invalid or expired token."})
         return
 
@@ -150,35 +163,55 @@ def on_join(data):
 
 @socketio.on("mouse_move")
 def handle_mouse_move(data):
+    if not isinstance(data, dict):
+        return
     # Lấy mã phòng từ gói tin gửi lên
     room = data.get("room")
+    if not room or room not in rooms_state:
+        return
+    member = rooms_state[room]["members"].get(request.sid)
+    if not member or member.get("blocked"):
+        return
     # CHỈ phát lại tọa độ chuột cho những người CÙNG PHÒNG
     emit("mouse_update", data, room=room, include_self=False)
 
 
 @socketio.on("sync_action")
 def handle_sync_action(data):
+    if not isinstance(data, dict):
+        return
     room = data.get("room")
+    if not room or room not in rooms_state:
+        return
+    member = rooms_state[room]["members"].get(request.sid)
+    if not member or member.get("blocked"):
+        return
     emit("action_update", data, room=room, include_self=False)
 
 
 # [THÊM MỚI]: Xử lý lệnh từ Chủ phòng (Khóa thao tác, Nhượng quyền)
 @socketio.on("admin_control")
 def handle_admin(data):
+    if not isinstance(data, dict):
+        return
     room = data.get("room")
-    if room not in rooms_state:
+    if not room or room not in rooms_state:
         return
 
     # CHỈ XỬ LÝ NẾU NGƯỜI GỬI LỆNH ĐÚNG LÀ CHỦ PHÒNG
     if request.sid == rooms_state[room]["owner"]:
-        target_sid = data["target_sid"]
-        action = data["action"]  # 'block', 'transfer'
+        target_sid = data.get("target_sid")
+        action = data.get("action")  # 'block', 'transfer'
+        if not target_sid or target_sid not in rooms_state[room]["members"]:
+            return
 
         if action == "transfer":
             rooms_state[room]["owner"] = target_sid
         elif action == "block":
             # data['value'] sẽ là True (Cấm) hoặc False (Mở)
-            rooms_state[room]["members"][target_sid]["blocked"] = data["value"]
+            rooms_state[room]["members"][target_sid]["blocked"] = bool(data.get("value", False))
+        else:
+            return
 
         # Báo cáo lại cho cả phòng biết sự thay đổi
         emit("permission_update", rooms_state[room], room=room)
@@ -218,6 +251,8 @@ def on_disconnect():
 
 @app.route('/api/graph-data', methods=['GET'])
 def get_graph_data():
+    if driver is None:
+        return jsonify({"error": "Dịch vụ đồ thị Neo4j chưa được cấu hình."}), 503
     query = """
     MATCH (n:Lesson)
     OPTIONAL MATCH (n)-[r:REQUIRES]->(m:Lesson)
@@ -240,10 +275,12 @@ def get_graph_data():
                     
         return jsonify({"nodes": list(nodes_dict.values()), "edges": edges}), 200
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="app.get_graph_data")
 
 @app.route('/api/keep-awake', methods=['GET'])
 def keep_awake():
+    if driver is None:
+        return jsonify({"status": "error", "message": "Dịch vụ Neo4j chưa được cấu hình."}), 503
     try:
         # Gọi 1 câu lệnh để đánh thức Neo4j
         with driver.session() as session:
@@ -254,7 +291,7 @@ def keep_awake():
             "message": "Render và Neo4j đã được Uptime Robot đánh thức!"
         }), 200
     except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return internal_error_response(e, envelope="status_message", context="app.keep_awake")
 
 if __name__ == "__main__":
     print(f">> Server running at: http://{HOST}:{PORT}")

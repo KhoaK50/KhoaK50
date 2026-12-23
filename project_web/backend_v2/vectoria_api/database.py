@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import psycopg2
 from psycopg2 import pool
 from psycopg2.extensions import STATUS_IN_TRANSACTION
@@ -6,6 +7,7 @@ import threading
 import time
 
 _pool_lock = threading.Lock()
+_active_conn_ids = set()
 db_pool = None
 
 def _create_pool():
@@ -38,13 +40,16 @@ def _warmup_db_bg():
     tranh lam nghen/treo tien trinh khoi dong Flask tren Windows.
     """
     time.sleep(0.3)
+    conn = None
     try:
         conn = get_db_connection(max_retries=2)
         if conn:
-            release_db_connection(conn)
             print(">> [Database] Ket noi PostgreSQL (Supabase) da san sang.")
     except Exception as e:
         print(f">> [Database Notice] Khoi dong ket noi nen: {e}")
+    finally:
+        if conn is not None:
+            release_db_connection(conn)
 
 _warmup_thread = threading.Thread(target=_warmup_db_bg, daemon=True)
 _warmup_thread.start()
@@ -87,7 +92,7 @@ def get_db_connection(max_retries=3):
         if conn is None:
             # Fallback to direct connection if pool fails or is unavailable
             try:
-                return psycopg2.connect(
+                direct_conn = psycopg2.connect(
                     DB_URL,
                     connect_timeout=10,
                     keepalives=1,
@@ -95,6 +100,9 @@ def get_db_connection(max_retries=3):
                     keepalives_interval=10,
                     keepalives_count=5
                 )
+                with _pool_lock:
+                    _active_conn_ids.add(id(direct_conn))
+                return direct_conn
             except Exception as direct_err:
                 if attempt == max_retries - 1:
                     raise direct_err
@@ -103,6 +111,8 @@ def get_db_connection(max_retries=3):
 
         # Validate connection via pre-ping
         if _is_connection_alive(conn):
+            with _pool_lock:
+                _active_conn_ids.add(id(conn))
             return conn
         else:
             # Dead connection detected: safely evict from pool and retry
@@ -123,7 +133,7 @@ def get_db_connection(max_retries=3):
             time.sleep(0.1)
 
     # Final fallback if pool checkout retries exhausted
-    return psycopg2.connect(
+    direct_conn = psycopg2.connect(
         DB_URL,
         connect_timeout=10,
         keepalives=1,
@@ -131,21 +141,33 @@ def get_db_connection(max_retries=3):
         keepalives_interval=10,
         keepalives_count=5
     )
+    with _pool_lock:
+        _active_conn_ids.add(id(direct_conn))
+    return direct_conn
 
 def release_db_connection(conn):
     """
-    Safely release connection back to pool.
+    Safely release connection back to pool exactly once per checkout.
     Rolls back any active transaction and evicts dead connections.
     """
     global db_pool
     if not conn:
         return
-        
+
+    conn_id = id(conn)
+    with _pool_lock:
+        if conn_id not in _active_conn_ids:
+            # Already released during this checkout (or not tracked); do not close a live pooled socket.
+            return
+        _active_conn_ids.discard(conn_id)
+
     try:
         if conn.closed != 0:
             if db_pool:
                 try:
                     db_pool.putconn(conn, close=True)
+                except psycopg2.pool.PoolError:
+                    pass
                 except Exception:
                     pass
             return
@@ -161,9 +183,41 @@ def release_db_connection(conn):
             db_pool.putconn(conn)
         else:
             conn.close()
+    except psycopg2.pool.PoolError as e:
+        print(f">> [Database Warning] Pool rejected connection release: {e}")
     except Exception as e:
         print(f">> [Database Warning] Error releasing connection: {e}")
         try:
             conn.close()
         except Exception:
             pass
+
+
+@contextmanager
+def db_connection(max_retries=3):
+    """Context manager guaranteeing release_db_connection(conn) in finally."""
+    conn = get_db_connection(max_retries=max_retries)
+    try:
+        yield conn
+    finally:
+        if conn is not None:
+            release_db_connection(conn)
+
+
+@contextmanager
+def db_cursor(cursor_factory=None, commit=False, max_retries=3):
+    """Context manager managing connection, cursor, optional commit/rollback, and release."""
+    with db_connection(max_retries=max_retries) as conn:
+        cur = conn.cursor(cursor_factory=cursor_factory) if cursor_factory else conn.cursor()
+        try:
+            yield cur, conn
+            if commit:
+                conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            cur.close()

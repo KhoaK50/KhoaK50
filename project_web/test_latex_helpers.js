@@ -146,11 +146,11 @@ Chứng minh bằng phản chứng.
   assert.ok(!out.includes('latex-box-label'), 'Tuyệt đối KHÔNG có thẻ nhãn hoa uppercase latex-box-label');
 
   // 2. Định nghĩa là đoạn văn serif học thuật với tiêu đề in đậm inline
-  assert.ok(out.includes('<strong>Định nghĩa (Ma trận vuông).</strong>'), 'Định nghĩa dùng tiêu đề inline bold chuẩn Overleaf');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Định nghĩa (Ma trận vuông).</strong>'), 'Định nghĩa dùng tiêu đề inline bold chuẩn Overleaf');
 
   // 3. Ví dụ là thẻ phẳng 1px viền kín
   assert.ok(out.includes('latex-box-vd'), 'Có container ví dụ');
-  assert.ok(out.includes('<strong>Ví dụ.</strong>'), 'Ví dụ có tiêu đề inline bold');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Ví dụ.</strong>'), 'Ví dụ có tiêu đề inline bold');
 
   // 4. Chứng minh sạch sẽ với tombstone
   assert.ok(out.includes('<em>Chứng minh.</em>'), 'Chứng minh dùng tiêu đề nghiêng');
@@ -203,7 +203,7 @@ Cạnh huyền luôn lớn hơn từng cạnh góc vuông.
   `.trim();
   const out = parser(tex);
   assert.ok(out.includes('latex-box-dl'), 'Có box định lý');
-  assert.ok(out.includes('<strong>Định lý (Pythagore).</strong>'), 'Tiêu đề định lý in đậm');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Định lý (Pythagore).</strong>'), 'Tiêu đề định lý in đậm');
   assert.ok(out.includes('.latex-box-dl .latex-box-content'), 'CSS có quy tắc định lý');
   assert.ok(out.includes('font-style: italic'), 'Nội dung định lý theo phong cách italic chuẩn Overleaf');
 });
@@ -224,11 +224,11 @@ Bài tập áp dụng.
 \\end{baitap}
   `.trim();
   const out = parser(tex);
-  assert.ok(out.includes('<strong>Định nghĩa.</strong>'), 'dinhnghia map chuẩn nhãn Định nghĩa');
-  assert.ok(out.includes('<strong>Ví dụ.</strong>'), 'vidu map chuẩn nhãn Ví dụ');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Định nghĩa.</strong>'), 'dinhnghia map chuẩn nhãn Định nghĩa');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Ví dụ.</strong>'), 'vidu map chuẩn nhãn Ví dụ');
   assert.ok(out.includes('latex-box-vd'), 'vidu có box ví dụ');
-  assert.ok(out.includes('<strong>Định lý.</strong>'), 'dinhly map chuẩn nhãn Định lý');
-  assert.ok(out.includes('<strong>Bài tập.</strong>'), 'baitap map chuẩn nhãn Bài tập');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Định lý.</strong>'), 'dinhly map chuẩn nhãn Định lý');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Bài tập.</strong>'), 'baitap map chuẩn nhãn Bài tập');
 });
 
 test('Fix 17: Multiline math environments (gather, multline) render cleanly in KaTeX without errors', () => {
@@ -263,12 +263,13 @@ test('Fix 19: Maketitle outputs real HTML div rather than escaped &lt;div', () =
 test('Fix 20: Standalone Huge and scoped {\\Huge ...} have closed </span> and do not leak to subsequent paragraphs', () => {
   const tex = '\\textbf{\\Huge ĐẠI SỐ TUYẾN TÍNH}\n\nĐoạn văn bình thường sau tiêu đề.';
   const out = parser(tex);
-  assert.ok(out.includes('<span style="font-size: 2.2rem; font-weight: 800; line-height: 1.3;">ĐẠI SỐ TUYẾN TÍNH</span>'), 'Tag span kích cỡ được đóng đúng');
+  assert.ok(out.includes('<span style="font-size: 2.2rem; font-weight: 700;">ĐẠI SỐ TUYẾN TÍNH</span>'), 'Tag span kích cỡ được đóng đúng');
   assert.ok(out.includes('<p style="margin-bottom: 16px;">Đoạn văn bình thường sau tiêu đề.</p>'), 'Đoạn văn sau có thẻ p bình thường, không bị nuốt vào span');
   // Scoped {\Huge ...} with balanced braces
   const scopedTex = '{\\Huge Tiêu đề {nâng cao}}\n\nNội dung thường.';
   const scopedOut = parser(scopedTex);
-  assert.ok(scopedOut.includes('<span style="font-size: 2.2rem; font-weight: 800; line-height: 1.3;">Tiêu đề {nâng cao}</span>'), 'Scoped font size đóng đúng');
+  assert.ok(scopedOut.includes('<span style="font-size: 2.2rem; font-weight: 700;">Tiêu đề nâng cao</span>'), 'Scoped font size đóng đúng');
+  assert.ok(scopedOut.includes('<p style="margin-bottom: 16px;">Nội dung thường.</p>'), 'Đoạn văn sau scoped size không bị nuốt vào span');
 });
 
 test('Fix 21: Display math is not wrapped inside <p> tag avoiding invalid <p><div> DOM structure', () => {
@@ -440,21 +441,23 @@ Hệ phương trình bậc nhất ba ẩn.
   const out = parser(tex);
 
   // 1. Phân cấp chương 1
-  assert.ok(out.includes('Chương 1: MA TRẬN VÀ HỆ PHƯƠNG TRÌNH TUYẾN TÍNH'), 'Chapter 1 có tiêu đề phân cấp');
+  assert.ok(out.includes('class="latex-chapter-label"') && out.includes('Chương 1'), 'Chapter 1 có nhãn Chương 1');
+  assert.ok(out.includes('class="latex-chapter-title"') && out.includes('MA TRẬN VÀ HỆ PHƯƠNG TRÌNH TUYẾN TÍNH'), 'Chapter 1 có tiêu đề phân cấp');
   assert.ok(out.includes('1.1 Khái niệm ma trận'), 'Section 1.1 được đánh số');
   assert.ok(out.includes('1.1.1 Định nghĩa'), 'Subsection 1.1.1 được đánh số');
-  assert.ok(out.includes('<strong>Định nghĩa 1.1.</strong>'), 'Định nghĩa chương 1 đánh số 1.1');
-  assert.ok(out.includes('<strong>Ví dụ 1.1.</strong>'), 'Ví dụ chương 1 đánh số 1.1');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Định nghĩa 1.1.</strong>'), 'Định nghĩa chương 1 đánh số 1.1');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Ví dụ 1.1.</strong>'), 'Ví dụ chương 1 đánh số 1.1');
 
   // 2. Phân cấp chương 2
-  assert.ok(out.includes('Chương 2: HỆ PHƯƠNG TRÌNH TUYẾN TÍNH'), 'Chapter 2 có tiêu đề phân cấp');
+  assert.ok(out.includes('class="latex-chapter-label"') && out.includes('Chương 2'), 'Chapter 2 có nhãn Chương 2');
+  assert.ok(out.includes('class="latex-chapter-title"') && out.includes('HỆ PHƯƠNG TRÌNH TUYẾN TÍNH'), 'Chapter 2 có tiêu đề phân cấp');
   assert.ok(out.includes('2.1 Khái niệm về hệ phương trình tuyến tính'), 'Section 2.1 được đánh số chính xác');
-  assert.ok(out.includes('<strong>Định nghĩa 2.1.</strong>'), 'Định nghĩa chương 2 đánh số 2.1');
-  assert.ok(out.includes('<strong>Ví dụ 2.1.</strong>'), 'Ví dụ 1 của chương 2 đánh số 2.1');
-  assert.ok(out.includes('<strong>Ví dụ 2.2.</strong>'), 'Ví dụ 2 của chương 2 đánh số 2.2');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Định nghĩa 2.1.</strong>'), 'Định nghĩa chương 2 đánh số 2.1');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Ví dụ 2.1.</strong>'), 'Ví dụ 1 của chương 2 đánh số 2.1');
+  assert.ok(out.includes('<strong class="v-box-lead-label">Ví dụ 2.2.</strong>'), 'Ví dụ 2 của chương 2 đánh số 2.2');
 
   // 3. Styling kiểm chứng
-  assert.ok(out.includes('latex-box-vd strong'), 'CSS có bộ chọn tiêu đề ví dụ xanh');
+  assert.ok(out.includes('.latex-box-vd .v-box-lead-label'), 'CSS có bộ chọn tiêu đề ví dụ xanh');
   assert.ok(out.includes('.latex-box-dn .latex-box-content'), 'CSS định nghĩa chữ nghiêng');
 });
 

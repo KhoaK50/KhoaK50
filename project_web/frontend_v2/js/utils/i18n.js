@@ -103,7 +103,14 @@ window.setLang = async function(lang) {
   if (token) {
     if (window.langSyncTimeout) clearTimeout(window.langSyncTimeout);
     window.langSyncTimeout = setTimeout(() => {
-      const API_BASE = (window.App && window.App.API_BASE) ? window.App.API_BASE : "http://127.0.0.1:5000";
+      window.App = window.App || {};
+      if (!window.App.API_BASE) {
+        const h = window.location.hostname;
+        window.App.API_BASE = (h === "127.0.0.1" || h === "localhost")
+          ? "http://127.0.0.1:5000"
+          : "https://visualization-rr5v.onrender.com";
+      }
+      const API_BASE = window.App.API_BASE;
       try {
         fetch(`${API_BASE}/api/user/language`, {
           method: "POST",

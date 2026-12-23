@@ -15,11 +15,14 @@ from vectoria_api.core.diagnostic_engine import (
     classify_edge_cases,
     get_neo4j_prerequisites
 )
+from vectoria_api.core.errors import internal_error_response
 from vectoria_api.core.mentor_service import MentorService
 
 course_bp = Blueprint("course", __name__)
 
 def init_course_db():
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -164,10 +167,16 @@ def init_course_db():
         """)
 
         conn.commit()
-        release_db_connection(conn)
         print(">> Init Course DB Successfully")
     except Exception as e:
+        if conn is not None:
+            conn.rollback()
         print(">> Error initializing Course DB:", str(e))
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 threading.Thread(target=init_course_db, daemon=True).start()
 
@@ -199,8 +208,7 @@ def get_lesson(topic_id, order_index):
             return jsonify({"success": True, "lesson": lesson}), 200
         return jsonify({"success": False, "message": "Lesson not found"}), 404
     except Exception as e:
-        print(f"Error fetching lesson: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="course.get_lesson")
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): release_db_connection(conn)
@@ -214,16 +222,17 @@ def increment_lesson_view(topic_id, order_index):
         conn.commit()
         return jsonify({"success": True}), 200
     except Exception as e:
-        print(f"Error incrementing lesson view: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="course.increment_lesson_view")
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): release_db_connection(conn)
 
 @course_bp.route('/api/course/graph', methods=['GET'])
 def get_course_graph():
-    # TODO: Fetch from DB instead of using mock, but for now we'll serve the logic
-    pass
+    return jsonify({
+        "status": "error",
+        "message": "Endpoint /api/course/graph chưa được kích hoạt; sử dụng /api/graph-data."
+    }), 501
 
 @course_bp.route('/api/course/submit-survey', methods=['POST'])
 @token_required
@@ -267,7 +276,9 @@ def submit_survey(user_id):
         conn.commit()
         return jsonify({"status": "success", "message": "Khảo sát đã được lưu."}), 200
     except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
+        if 'conn' in locals():
+            conn.rollback()
+        return internal_error_response(e, envelope="status_message", context="course.submit_survey")
     finally:
         if 'conn' in locals():
             release_db_connection(conn)
@@ -360,7 +371,7 @@ def track_quiz(user_id):
     except Exception as e:
         if 'conn' in locals():
             conn.rollback()
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return internal_error_response(e, envelope="status_message", context="course.track_quiz")
     finally:
         if 'conn' in locals():
             release_db_connection(conn)
@@ -424,7 +435,7 @@ def track_reading(user_id):
     except Exception as e:
         if 'conn' in locals():
             conn.rollback()
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return internal_error_response(e, envelope="status_message", context="course.track_reading")
     finally:
         if 'conn' in locals():
             release_db_connection(conn)
@@ -474,7 +485,7 @@ def get_available_question_count(user_id):
             count = cursor.fetchone()[0]
         return jsonify({"success": True, "count": count}), 200
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return internal_error_response(e, envelope="success_error", context="course.get_available_question_count")
     finally:
         if 'conn' in locals():
             release_db_connection(conn)
@@ -584,12 +595,14 @@ def generate_quiz(user_id):
     except Exception as e:
         if 'conn' in locals():
             conn.rollback()
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="course.generate_quiz")
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): release_db_connection(conn)
 
 def _async_mentor_llm_worker(q_id, u_id, u_name, d_result, t_score, q_title, att_num, enr_items, base_meta):
+    w_conn = None
+    w_cur = None
     try:
         llm_res = MentorService.generate_llm_feedback(
             diagnosis_result=d_result,
@@ -636,21 +649,38 @@ def _async_mentor_llm_worker(q_id, u_id, u_name, d_result, t_score, q_title, att
                     print(f">> [AsyncMentorWorker] Warning updating user_tasks with LLM feedback: {e_ut}")
 
             w_conn.commit()
-            w_cur.close()
-            release_db_connection(w_conn)
             print(f">> [AsyncMentorWorker] Updated quiz {q_id} and user_tasks with LLM feedback successfully.")
     except Exception as ex:
         print(f">> [AsyncMentorWorker] Error generating LLM feedback for quiz {q_id}: {ex}")
+        if w_conn is not None:
+            try:
+                w_conn.rollback()
+            except Exception:
+                pass
+        fallback_conn = None
+        fallback_cur = None
         try:
             base_meta["llm_status"] = "completed"
-            w_conn = get_db_connection()
-            w_cur = w_conn.cursor()
-            w_cur.execute("UPDATE quizzes SET metadata = %s WHERE id = %s", (json.dumps(base_meta), q_id))
-            w_conn.commit()
-            w_cur.close()
-            release_db_connection(w_conn)
+            fallback_conn = get_db_connection()
+            fallback_cur = fallback_conn.cursor()
+            fallback_cur.execute("UPDATE quizzes SET metadata = %s WHERE id = %s", (json.dumps(base_meta), q_id))
+            fallback_conn.commit()
         except Exception:
-            pass
+            if fallback_conn is not None:
+                try:
+                    fallback_conn.rollback()
+                except Exception:
+                    pass
+        finally:
+            if fallback_cur is not None:
+                fallback_cur.close()
+            if fallback_conn is not None:
+                release_db_connection(fallback_conn)
+    finally:
+        if w_cur is not None:
+            w_cur.close()
+        if w_conn is not None:
+            release_db_connection(w_conn)
 
 @course_bp.route('/api/quiz/<int:quiz_id>/submit', methods=['POST'])
 @token_required
@@ -1039,7 +1069,7 @@ def submit_quiz(user_id, quiz_id):
     except Exception as e:
         if 'conn' in locals():
             conn.rollback()
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="course.submit_quiz")
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): release_db_connection(conn)
@@ -1060,7 +1090,7 @@ def get_quiz_metadata(user_id, quiz_id):
             meta = json.loads(meta)
         return jsonify({"success": True, "metadata": meta}), 200
     except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="course.get_quiz_metadata")
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): release_db_connection(conn)

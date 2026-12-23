@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Editor from '@monaco-editor/react';
 import { DatabaseZap, Code2, Table, Play, AlertCircle, RefreshCw } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
@@ -17,17 +17,7 @@ export default function Database() {
   const [editingCell, setEditingCell] = useState(null);
   const [updatingCell, setUpdatingCell] = useState(false);
 
-  useEffect(() => {
-    fetchTables();
-  }, []);
-
-  useEffect(() => {
-    if (tables.length > 0 && selectedTable) {
-      fetchTableData(selectedTable);
-    }
-  }, [selectedTable, tables]);
-
-  const fetchTables = async () => {
+  const fetchTables = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/admin/db/tables`, {
         headers: {
@@ -37,14 +27,22 @@ export default function Database() {
       if (res.ok) {
         const data = await res.json();
         setTables(data);
-        if (data.length > 0 && !data.includes(selectedTable)) {
-          setSelectedTable(data[0]);
-        }
+        setSelectedTable((prev) => (data.length > 0 && !data.includes(prev) ? data[0] : prev));
       }
     } catch (err) {
       console.error("Failed to fetch tables", err);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchTables();
+  }, [fetchTables]);
+
+  useEffect(() => {
+    if (tables.length > 0 && selectedTable) {
+      fetchTableData(selectedTable);
+    }
+  }, [selectedTable, tables]);
 
   const fetchTableData = async (tableName) => {
     setLoading(true);
@@ -78,7 +76,7 @@ export default function Database() {
       });
       const data = await res.json();
       setQueryResult(data);
-    } catch (err) {
+    } catch {
       setQueryResult({ error: "Connection error" });
     } finally {
       setQueryLoading(false);

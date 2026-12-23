@@ -1,10 +1,12 @@
-import bleach
 from vectoria_api.config import ADMIN_SECRET_KEY
+from vectoria_api.middleware.rate_limit import limiter
 import os
 import threading
 import time
 import requests
 import psycopg2
+from psycopg2 import sql
+from vectoria_api.core.errors import internal_error_response
 from vectoria_api.database import get_db_connection, release_db_connection
 
 import jwt
@@ -73,6 +75,8 @@ stress_lock = threading.Lock()
 
 # --- 1. INITIALIZE DB ---
 def init_admin_db():
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -102,29 +106,39 @@ def init_admin_db():
 
 
         conn.commit()
-        release_db_connection(conn)
         print(">> [Database] Admin & Audit Logs tables initialized.")
     except Exception as e:
+        if conn is not None:
+            conn.rollback()
         print(f">> [Database Error] Admin init: {e}")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 threading.Thread(target=init_admin_db, daemon=True).start()
 
 # --- 2. AUTHENTICATION & LOGGING ---
 def check_auth():
+    secret = get_admin_secret()
+    if not secret:
+        return False, None
+
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
         return False, None
-    
-    token = auth_header.split(" ")[1]
-    
+
+    token = auth_header.split(" ", 1)[1]
+
     # Hỗ trợ cả 2 dạng: Master Key cũ (cho những API chưa update) và JWT mới
-    if token == get_admin_secret():
+    if token == secret:
         return True, "system"
-        
+
     try:
-        payload = jwt.decode(token, get_admin_secret(), algorithms=["HS256"])
+        payload = jwt.decode(token, secret, algorithms=["HS256"])
         return True, payload.get("username")
-    except:
+    except jwt.PyJWTError:
         return False, None
 
 def log_admin_action(username, action, details):
@@ -146,6 +160,7 @@ def log_admin_action(username, action, details):
 
 # --- 3. ROUTES ---
 @admin_bp.route("/api/admin/login", methods=["POST"])
+@limiter.limit("15 per minute")
 def admin_login():
     data = request.json or {}
     username = data.get("username")
@@ -190,6 +205,7 @@ def admin_login():
             release_db_connection(conn)
 
 @admin_bp.route("/api/admin/register", methods=["POST"])
+@limiter.limit("10 per minute")
 def admin_register():
     data = request.json or {}
     username = data.get("username")
@@ -239,6 +255,8 @@ def verify_admin():
 def get_audit_logs():
     is_valid, _ = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -246,32 +264,44 @@ def get_audit_logs():
         rows = c.fetchall()
         cols = [desc[0] for desc in c.description]
         data = [dict(zip(cols, row)) for row in rows]
-        release_db_connection(conn)
         for item in data:
             if item['created_at']:
                 item['created_at'] = item['created_at'].strftime("%Y-%m-%d %H:%M:%S")
         return jsonify(data)
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_audit_logs")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/tables", methods=["GET"])
 def get_tables():
     is_valid, _ = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
         c.execute("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public';")
         tables = [row[0] for row in c.fetchall()]
-        release_db_connection(conn)
         return jsonify(tables)
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_tables")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/table/<table_name>", methods=["GET"])
 def get_table_data(table_name):
     is_valid, _ = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -280,19 +310,25 @@ def get_table_data(table_name):
         if table_name not in valid_tables:
             return jsonify({"error": "Invalid table"}), 400
             
-        c.execute(f"SELECT * FROM {table_name} LIMIT 50;")
+        c.execute(sql.SQL("SELECT * FROM {} LIMIT 50;").format(sql.Identifier(table_name)))
         rows = c.fetchall()
         cols = [desc[0] for desc in c.description]
         data = [dict(zip(cols, row)) for row in rows]
-        release_db_connection(conn)
         return jsonify({"columns": cols, "data": data})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_table_data")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/lessons", methods=["GET"])
 def get_lessons():
     is_valid, _ = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -308,15 +344,21 @@ def get_lessons():
         rows = c.fetchall()
         cols = [desc[0] for desc in c.description]
         data = [dict(zip(cols, row)) for row in rows]
-        release_db_connection(conn)
         return jsonify(data)
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_lessons")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/lesson/<topic_id>/<int:order_index>", methods=["PUT"])
 def update_lesson(topic_id, order_index):
     is_valid, username = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         data = request.json or {}
         if not isinstance(data, dict):
@@ -347,7 +389,6 @@ def update_lesson(topic_id, order_index):
                 )
                 
             if c.rowcount == 0:
-                release_db_connection(conn)
                 return jsonify({"error": "Lesson not found"}), 404
             lesson_title = c.fetchone()[0]
         else:
@@ -366,17 +407,25 @@ def update_lesson(topic_id, order_index):
         )
         
         conn.commit()
-        release_db_connection(conn)
         
         log_admin_action(username, "UPDATE_LESSON", f"Updated content for lesson: {lesson_title} (Topic: {topic_id}, Lang: {lang})")
         return jsonify({"message": "Lesson updated successfully"})
-    except Exception:
-        return jsonify({"error": "Failed to update lesson"}), 500
+    except Exception as e:
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="error", default_message="Failed to update lesson", context="admin.update_lesson")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/lesson", methods=["POST"])
 def create_lesson():
     is_valid, username = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         data = request.json
         topic_id = data.get("topic_id")
@@ -413,32 +462,48 @@ def create_lesson():
         )
         
         conn.commit()
-        release_db_connection(conn)
         
         log_admin_action(username, "CREATE_LESSON", f"Created/Updated lesson: {title} in Topic: {topic_id} (Lang: {lang})")
         return jsonify({"message": "Lesson created/updated successfully"})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="error", context="admin.create_lesson")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/course/lesson/<lesson_id>", methods=["GET"])
 def get_public_lesson(lesson_id):
+    conn = None
+    c = None
     try:
         order_idx = int(lesson_id.replace('l', ''))
         conn = get_db_connection()
         c = conn.cursor()
         c.execute("SELECT content_html FROM lessons WHERE order_index = %s LIMIT 1;", (order_idx,))
         row = c.fetchone()
-        release_db_connection(conn)
         if row:
             return jsonify({"content_html": row[0]})
         return jsonify({"error": "Not found"}), 404
+    except ValueError:
+        return jsonify({"error": "Invalid lesson id"}), 400
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_public_lesson")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/feedbacks", methods=["GET"])
 def get_feedbacks():
     is_valid, _ = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -450,7 +515,6 @@ def get_feedbacks():
         rows = c.fetchall()
         cols = [desc[0] for desc in c.description]
         data = [dict(zip(cols, row)) for row in rows]
-        release_db_connection(conn)
         
         for item in data:
             if item['created_at']:
@@ -460,14 +524,21 @@ def get_feedbacks():
 
         return jsonify(data)
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_feedbacks")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/feedbacks/<int:feedback_id>/reply", methods=["POST"])
 def reply_feedback(feedback_id):
     is_valid, username = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
-        data = request.json
+        data = request.json or {}
         reply_message = data.get("reply_message")
         if not reply_message:
             return jsonify({"error": "Reply message is required"}), 400
@@ -478,15 +549,13 @@ def reply_feedback(feedback_id):
         feedback = c.fetchone()
         
         if not feedback:
-            release_db_connection(conn)
             return jsonify({"error": "Feedback not found"}), 404
             
         user_name, user_email, original_message = feedback
 
         api_key = os.getenv("RESEND_API_KEY")
         if not api_key:
-            release_db_connection(conn)
-            return jsonify({"error": "RESEND_API_KEY is not configured"}), 500
+            return jsonify({"error": "Email service is not configured"}), 500
 
         html_content = f"""
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; border: 1px solid #eee; border-radius: 10px; padding: 20px;">
@@ -519,8 +588,7 @@ def reply_feedback(feedback_id):
         response = requests.post("https://api.resend.com/emails", headers=headers, json=payload)
         
         if response.status_code >= 400:
-            release_db_connection(conn)
-            return jsonify({"error": f"Failed to send email: {response.text}"}), 500
+            return jsonify({"error": "Failed to send email"}), 500
 
         current_time = datetime.now(timezone.utc)
         c.execute("""
@@ -529,31 +597,45 @@ def reply_feedback(feedback_id):
             WHERE id = %s
         """, (reply_message, current_time, feedback_id))
         conn.commit()
-        release_db_connection(conn)
 
         log_admin_action(username, "REPLY_FEEDBACK", f"Replied to feedback #{feedback_id} from {user_email}")
         return jsonify({"status": "success", "message": "Đã gửi phản hồi thành công"})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="error", context="admin.reply_feedback")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/db/tables", methods=["GET"])
 def get_db_tables():
     is_valid, _ = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
         c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name;")
         tables = [row[0] for row in c.fetchall()]
-        release_db_connection(conn)
         return jsonify(tables)
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_db_tables")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/db/table/<table_name>", methods=["GET"])
 def get_db_table_data(table_name):
     is_valid, _ = check_auth()
     if not is_valid: return jsonify({"error": "Unauthorized"}), 401
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -562,7 +644,7 @@ def get_db_table_data(table_name):
         if not c.fetchone():
             return jsonify({"error": "Invalid table"}), 400
             
-        c.execute(f"SELECT * FROM {table_name} LIMIT 100;")
+        c.execute(sql.SQL("SELECT * FROM {} LIMIT 100;").format(sql.Identifier(table_name)))
         rows = c.fetchall()
         cols = [desc[0] for desc in c.description]
         data = [dict(zip(cols, row)) for row in rows]
@@ -573,10 +655,14 @@ def get_db_table_data(table_name):
                 if isinstance(v, datetime):
                     row[k] = v.strftime("%Y-%m-%d %H:%M:%S")
                     
-        release_db_connection(conn)
         return jsonify({"columns": cols, "data": data})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_db_table_data")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route("/api/admin/db/query", methods=["POST"])
 def execute_db_query():
@@ -600,6 +686,8 @@ def admin_get_questions():
     if not is_valid: return jsonify({'error': 'Unauthorized'}), 401
     
     topic_id = request.args.get('topic_id')
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -626,16 +714,22 @@ def admin_get_questions():
                     q_dict[k] = float(v)
             questions.append(q_dict)
             
-        release_db_connection(conn)
         return jsonify({'success': True, 'questions': questions}), 200
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return internal_error_response(e, envelope="success_error", context="admin.admin_get_questions")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route('/api/admin/questions', methods=['POST'])
 def admin_create_question():
     is_valid, username = check_auth()
     if not is_valid: return jsonify({'error': 'Unauthorized'}), 401
     
+    conn = None
+    c = None
     try:
         data = request.json
         conn = get_db_connection()
@@ -689,19 +783,26 @@ def admin_create_question():
         
         new_id = c.fetchone()[0]
         conn.commit()
-        release_db_connection(conn)
         
         log_admin_action(username, 'CREATE_QUESTION', f'Created question #{new_id}')
         return jsonify({'success': True, 'question': {'id': new_id}}), 201
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_error", context="admin.admin_create_question")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route('/api/admin/questions/<int:question_id>', methods=['PUT'])
 def admin_update_question(question_id):
     is_valid, username = check_auth()
     if not is_valid: return jsonify({'error': 'Unauthorized'}), 401
     
+    conn = None
+    c = None
     try:
         data = request.json
         conn = get_db_connection()
@@ -756,19 +857,26 @@ def admin_update_question(question_id):
         ))
         
         conn.commit()
-        release_db_connection(conn)
         
         log_admin_action(username, 'UPDATE_QUESTION', f'Updated question #{question_id}')
         return jsonify({'success': True}), 200
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_error", context="admin.admin_update_question")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route('/api/admin/questions/<int:question_id>', methods=['DELETE'])
 def admin_delete_question(question_id):
     is_valid, username = check_auth()
     if not is_valid: return jsonify({'error': 'Unauthorized'}), 401
     
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -776,23 +884,29 @@ def admin_delete_question(question_id):
         c.execute('DELETE FROM questions WHERE id = %s RETURNING id', (question_id,))
         row = c.fetchone()
         if not row:
-            release_db_connection(conn)
             return jsonify({'success': False, 'error': 'Question not found'}), 404
             
         conn.commit()
-        release_db_connection(conn)
         
         log_admin_action(username, 'DELETE_QUESTION', f'Deleted question #{question_id}')
         return jsonify({'success': True, 'deleted_id': question_id}), 200
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_error", context="admin.admin_delete_question")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route('/api/admin/questions/<int:question_id>/toggle', methods=['PATCH'])
 def admin_toggle_question(question_id):
     is_valid, username = check_auth()
     if not is_valid: return jsonify({'error': 'Unauthorized'}), 401
     
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -800,18 +914,22 @@ def admin_toggle_question(question_id):
         c.execute('UPDATE questions SET is_active = NOT is_active, updated_at = CURRENT_TIMESTAMP WHERE id = %s RETURNING is_active', (question_id,))
         row = c.fetchone()
         if not row:
-            release_db_connection(conn)
             return jsonify({'success': False, 'error': 'Not found'}), 404
         
         conn.commit()
-        release_db_connection(conn)
         
         new_status = row[0]
         log_admin_action(username, 'TOGGLE_QUESTION', f'Question #{question_id} is_active={new_status}')
         return jsonify({'success': True, 'is_active': new_status}), 200
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_error", context="admin.admin_toggle_question")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route('/api/admin/questions/<int:question_id>/upload-image', methods=['POST'])
 def admin_upload_question_image(question_id):
@@ -828,6 +946,8 @@ def admin_upload_question_image(question_id):
     if not allowed_file(file.filename):
         return jsonify({'success': False, 'error': 'File type not allowed'}), 400
     
+    conn = None
+    c = None
     try:
         import uuid
         ext = file.filename.rsplit('.', 1)[1].lower()
@@ -841,20 +961,28 @@ def admin_upload_question_image(question_id):
         c = conn.cursor()
         c.execute('UPDATE questions SET image_url = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s', (image_url, question_id))
         conn.commit()
-        release_db_connection(conn)
         
         log_admin_action(username, 'UPLOAD_IMAGE', f'Question #{question_id}: {filename}')
         return jsonify({'success': True, 'image_url': image_url}), 200
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_error", context="admin.admin_upload_question_image")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route('/api/admin/questions/import', methods=['POST'])
 def admin_import_questions():
     is_valid, username = check_auth()
     if not is_valid: return jsonify({'error': 'Unauthorized'}), 401
     
+    conn = None
+    c = None
     try:
-        data = request.json
+        data = request.json or {}
         questions = data.get('questions', [])
         if not questions or not isinstance(questions, list):
             return jsonify({'success': False, 'error': 'Invalid data format.'}), 400
@@ -897,12 +1025,17 @@ def admin_import_questions():
             inserted += 1
             
         conn.commit()
-        release_db_connection(conn)
         log_admin_action(username, 'IMPORT_QUESTIONS', f'Imported {inserted} questions.')
         return jsonify({'success': True, 'message': f'Imported {inserted} questions.', 'count': inserted}), 200
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        return jsonify({'success': False, 'error': str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_error", context="admin.admin_import_questions")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route('/api/admin/questions/import-zip', methods=['POST'])
 def admin_import_questions_zip():
@@ -916,6 +1049,9 @@ def admin_import_questions_zip():
     if not file.filename.endswith('.zip'):
         return jsonify({'success': False, 'error': 'Must be a ZIP file'}), 400
 
+    conn = None
+    c = None
+    temp_dir = None
     try:
         temp_dir = tempfile.mkdtemp()
         zip_path = os.path.join(temp_dir, file.filename)
@@ -990,16 +1126,20 @@ def admin_import_questions_zip():
                         inserted += 1
                         
         conn.commit()
-        release_db_connection(conn)
-        shutil.rmtree(temp_dir)
         log_admin_action(username, 'IMPORT_ZIP', f'Imported {inserted} questions from ZIP.')
         return jsonify({'success': True, 'message': f'Imported {inserted} questions.', 'count': inserted}), 200
         
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        if 'temp_dir' in locals() and os.path.exists(temp_dir):
-            shutil.rmtree(temp_dir)
-        return jsonify({'success': False, 'error': str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_error", context="admin.admin_import_questions_zip")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
+        if temp_dir and os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 # ============================================
 #   CODEBASE METRICS API
@@ -1038,6 +1178,8 @@ def get_pedagogical_metrics():
     
     import json
     import math
+    conn = None
+    cur = None
     try:
         conn = get_db_connection()
         cur = conn.cursor()
@@ -1195,7 +1337,7 @@ def get_pedagogical_metrics():
             d_map = r[10]
             if isinstance(d_map, str):
                 try: d_map = json.loads(d_map)
-                except: d_map = {}
+                except (ValueError, TypeError): d_map = {}
             if not isinstance(d_map, dict): d_map = {}
 
             q_opts = opt_choices.get(q_id, {})
@@ -1231,8 +1373,6 @@ def get_pedagogical_metrics():
         calibration_rate = round((calibrated_count * 100.0 / len(items)), 1) if items else 0
         ambiguous_traps_count = sum(1 for it in items if it['status'] == 'AMBIGUOUS_TRAP')
 
-        release_db_connection(conn)
-
         return jsonify({
             'success': True,
             'kpis': {
@@ -1252,7 +1392,12 @@ def get_pedagogical_metrics():
             'distractor_matrix': distractor_matrix
         }), 200
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return internal_error_response(e, envelope="error", context="admin.get_pedagogical_metrics")
+    finally:
+        if cur is not None:
+            cur.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @admin_bp.route('/api/admin/metrics/codebase', methods=['GET'])
 def admin_codebase_metrics():
@@ -1292,7 +1437,7 @@ def admin_codebase_metrics():
                         try:
                             with open(fpath, 'r', encoding='utf-8', errors='ignore') as fp:
                                 flines = sum(1 for _ in fp)
-                        except:
+                        except OSError:
                             pass
                         stats[ext]['files'] += 1
                         stats[ext]['lines'] += flines
@@ -1307,7 +1452,7 @@ def admin_codebase_metrics():
                     
                     rel_path = os.path.relpath(fpath, PROJECT_ROOT).replace('\\', '/')
                     largest_files.append({'path': rel_path, 'lines': flines, 'bytes': fsize, 'ext': ext})
-                except:
+                except OSError:
                     pass
     
     largest_files.sort(key=lambda x: x['lines'], reverse=True)
@@ -1396,17 +1541,22 @@ def _run_stress_worker(config):
             
         else: # mode == 'real'
             if target_id == '__db_benchmark__':
+                conn = None
+                cur = None
                 try:
                     conn = get_db_connection()
                     cur = conn.cursor()
                     # Query giả lập tải nặng
                     cur.execute("SELECT * FROM lessons ORDER BY RANDOM() LIMIT 5;")
                     cur.fetchall()
-                    cur.close()
-                    release_db_connection(conn)
                     status = 200
                 except Exception:
                     status = 500
+                finally:
+                    if cur is not None:
+                        cur.close()
+                    if conn is not None:
+                        release_db_connection(conn)
             else:
                 try:
                     full_url = base_url.rstrip('/') + '/' + target_id.lstrip('/')

@@ -5,6 +5,7 @@ from vectoria_api.database import get_db_connection, release_db_connection
 
 from psycopg2.extras import RealDictCursor
 from vectoria_api.config import DB_URL
+from vectoria_api.core.errors import internal_error_response
 from vectoria_api.middleware.auth import token_required
 
 notification_bp = Blueprint('notification_bp', __name__)
@@ -12,6 +13,8 @@ notification_bp = Blueprint('notification_bp', __name__)
 @notification_bp.route('/api/notifications', methods=['GET'])
 @token_required
 def get_notifications(user_id):
+    conn = None
+    cursor = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -39,15 +42,18 @@ def get_notifications(user_id):
             "unread_count": unread_count
         }), 200
     except Exception as e:
-        print(f"Error fetching notifications: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="notification.get_notifications")
     finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): release_db_connection(conn)
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @notification_bp.route('/api/notifications/<int:notif_id>/read', methods=['PUT'])
 @token_required
 def mark_as_read(user_id, notif_id):
+    conn = None
+    cursor = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -57,16 +63,20 @@ def mark_as_read(user_id, notif_id):
         
         return jsonify({"success": True}), 200
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        print(f"Error marking notification as read: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_message", context="notification.mark_as_read")
     finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): release_db_connection(conn)
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            release_db_connection(conn)
         
 @notification_bp.route('/api/notifications/read-all', methods=['PUT'])
 @token_required
 def mark_all_as_read(user_id):
+    conn = None
+    cursor = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -76,9 +86,11 @@ def mark_all_as_read(user_id):
         
         return jsonify({"success": True}), 200
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        print(f"Error marking all notifications as read: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_message", context="notification.mark_all_as_read")
     finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): release_db_connection(conn)
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            release_db_connection(conn)

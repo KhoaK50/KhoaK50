@@ -4053,15 +4053,17 @@ function renderLesson(c, lesson) {
 
     // Xử lý các ký tự thoát hiểm LaTeX trong chế độ văn bản (ngoài các công thức toán đã được lưu trong mathTokens)
     html = html.replace(/___LATEX_ESCAPED_DOLLAR___/g, '&#36;');
-    html = html.replace(/\\%/g, '%');
-    html = html.replace(/\\#/g, '#');
-    html = html.replace(/\\_/g, '_');
-    html = html.replace(/\\&/g, '&amp;');
-    html = html.replace(/\\\{/g, '&#123;');
-    html = html.replace(/\\\}/g, '&#125;');
+    html = html.replace(/(\\\\)+|\\([%#_&{}~])/g, function(m, _pairs, sym) {
+      if (!sym) return m;
+      if (sym === '&') return '&amp;';
+      if (sym === '{') return '&#123;';
+      if (sym === '}') return '&#125;';
+      if (sym === '~') return '&nbsp;';
+      return sym;
+    });
     html = html.replace(/\\textbraceleft(?:\{\})?(?![a-zA-Z])/g, '&#123;');
     html = html.replace(/\\textbraceright(?:\{\})?(?![a-zA-Z])/g, '&#125;');
-    html = html.replace(/(?:\\~|~)/g, '&nbsp;');
+    html = html.replace(/~/g, '&nbsp;');
     html = html.replace(/\\textless(?:\{\})?(?![a-zA-Z])/g, '&lt;');
     html = html.replace(/\\textgreater(?:\{\})?(?![a-zA-Z])/g, '&gt;');
     html = html.replace(/\\textasciitilde(?:\{\})?(?![a-zA-Z])/g, '~');
@@ -6697,6 +6699,21 @@ function renderLesson(c, lesson) {
     return colors[Math.abs(hash) % colors.length];
   }
 
+  function escapeCommentHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function sanitizeAvatarStyleUrl(url) {
+    var s = String(url || '').trim();
+    if (!/^https?:\/\/[^\s"'()<>]+$/i.test(s) && !/^\/[^\s"'()<>]+$/.test(s)) return '';
+    return s;
+  }
+
   function renderContent(raw) {
     var s = raw.replace(/</g,'&lt;').replace(/>/g,'&gt;');
     // Support legacy tags just in case
@@ -6758,10 +6775,13 @@ function renderLesson(c, lesson) {
           var html = '';
           rootComments.forEach(function(pc, idx){
             var isGlobalPin = (pinIndex > -1 && idx === 0);
-            var ui = pc.author_name ? pc.author_name.charAt(0).toUpperCase() : 'U';
+            var safeAuthorName = escapeCommentHtml(pc.author_name || 'User');
+            var safeCommentId = escapeCommentHtml(pc.id);
+            var safeAvatarUrl = sanitizeAvatarStyleUrl(pc.avatar_url);
+            var ui = pc.author_name ? escapeCommentHtml(pc.author_name.charAt(0).toUpperCase()) : 'U';
             var uColor = getAvatarColor(pc.author_name || 'User');
-            var pAvatarHtml = pc.avatar_url 
-              ? '<div style="width:36px; height:36px; border-radius:50%; background-image:url('+pc.avatar_url+'); background-size:cover; background-position:center; flex-shrink:0;"></div>' 
+            var pAvatarHtml = safeAvatarUrl
+              ? '<div style="width:36px; height:36px; border-radius:50%; background-image:url(\'' + safeAvatarUrl + '\'); background-size:cover; background-position:center; flex-shrink:0;"></div>'
               : '<div style="width:36px; height:36px; border-radius:50%; background:' + uColor + '; color:white; display:flex; align-items:center; justify-content:center; font-weight:bold; font-size:0.85rem; flex-shrink:0;">' + ui + '</div>';
             
             var pinContainerStyle = isGlobalPin ? 'position: relative; background: rgba(59, 130, 246, 0.05); border: 1px solid var(--b9); border-radius: 8px; margin-bottom: 24px; padding: 16px; box-shadow: 0 4px 12px rgba(59, 130, 246, 0.1);' : 'position: relative; margin-bottom: 24px;';
@@ -6773,14 +6793,14 @@ function renderLesson(c, lesson) {
                 pAvatarHtml +
                 '<div style="flex-grow:1;">' +
                   '<div style="display:flex; gap:8px; align-items:baseline; margin-bottom:5px;">' +
-                    '<span style="font-weight:600; color:var(--s12); font-size:0.95rem;">' + pc.author_name + '</span>' +
+                    '<span style="font-weight:600; color:var(--s12); font-size:0.95rem;">' + safeAuthorName + '</span>' +
                   '</div>' +
                   '<div class="comment-text-content" style="font-size:0.9rem; color:var(--s11); line-height:1.5; margin:0 0 8px; display: block; max-height: 130px; overflow: hidden; word-break: break-word;">' + renderContent(pc.content) + '</div>' +
                   '<div style="display:flex; gap:12px; font-size:0.8rem; color:var(--s9); align-items:center;">' +
                     '<span>' + formatTime(pc.created_at) + '</span>' +
-                    '<span id="upvote-btn-' + pc.id + '" style="cursor:pointer; transition:color 0.15s; ' + (pc.is_upvoted_by_me ? 'color:var(--b9); font-weight:bold;' : '') + '" onclick="window._toggleUpvote(\'' + pc.id + '\')">' +
-                      '<i class="ph ph-arrow-up" style="margin-right:4px;"></i><span id="upvote-count-' + pc.id + '">' + (pc.upvote_count || 0) + '</span></span>' +
-                    '<span style="cursor:pointer; transition:color 0.15s;" onmouseover="this.style.color=\'var(--b9)\'" onmouseout="this.style.color=\'\'" onclick="window._startReply(\'' + pc.id + '\',\'' + pc.author_name.replace(/'/g,"") + '\')">' +
+                    '<span id="upvote-btn-' + safeCommentId + '" style="cursor:pointer; transition:color 0.15s; ' + (pc.is_upvoted_by_me ? 'color:var(--b9); font-weight:bold;' : '') + '" onclick="window._toggleUpvote(\'' + safeCommentId + '\')">' +
+                      '<i class="ph ph-arrow-up" style="margin-right:4px;"></i><span id="upvote-count-' + safeCommentId + '">' + (pc.upvote_count || 0) + '</span></span>' +
+                    '<span style="cursor:pointer; transition:color 0.15s;" data-reply-id="' + safeCommentId + '" data-reply-author="' + safeAuthorName + '" onmouseover="this.style.color=\'var(--b9)\'" onmouseout="this.style.color=\'\'" onclick="window._startReply(this.getAttribute(\'data-reply-id\'), this.getAttribute(\'data-reply-author\'))">' +
                       '<i class="ph ph-arrow-u-up-left" style="margin-right:4px;"></i>' + tr('knowledge.reply', 'Phản hồi') + '</span>' +
                   '</div>';
             
@@ -6789,23 +6809,26 @@ function renderLesson(c, lesson) {
               html += '<div id="replies-container-' + pc.id + '" style="display:none; padding-top:4px;">';
               pc.replies.sort(function(a,b){ return (b.upvote_count||0) - (a.upvote_count||0); });
               pc.replies.forEach(function(cc){
-                var ci = cc.author_name ? cc.author_name.charAt(0).toUpperCase() : 'U';
+                var cSafeAuthorName = escapeCommentHtml(cc.author_name || 'User');
+                var cSafeId = escapeCommentHtml(cc.id);
+                var cSafeAvatarUrl = sanitizeAvatarStyleUrl(cc.avatar_url);
+                var ci = cc.author_name ? escapeCommentHtml(cc.author_name.charAt(0).toUpperCase()) : 'U';
                 var cColor = getAvatarColor(cc.author_name || 'User');
-                var cAvatarHtml = cc.avatar_url 
-                  ? '<div style="width:30px; height:30px; border-radius:50%; background-image:url('+cc.avatar_url+'); background-size:cover; background-position:center; flex-shrink:0;"></div>' 
+                var cAvatarHtml = cSafeAvatarUrl
+                  ? '<div style="width:30px; height:30px; border-radius:50%; background-image:url(\'' + cSafeAvatarUrl + '\'); background-size:cover; background-position:center; flex-shrink:0;"></div>'
                   : '<div style="width:30px; height:30px; border-radius:50%; background:' + cColor + '; color:white; display:flex; align-items:center; justify-content:center; font-weight:bold; font-size:0.75rem; flex-shrink:0;">' + ci + '</div>';
                 
                 html += '<div style="display:flex; gap:12px; margin-top:12px; border-left: 2px solid var(--s3); padding-left: 12px;">' +
                   cAvatarHtml +
                   '<div>' +
                     '<div style="display:flex; gap:8px; align-items:baseline; margin-bottom:5px;">' +
-                      '<span style="font-weight:600; color:var(--s12); font-size:0.9rem;">' + cc.author_name + '</span>' +
+                      '<span style="font-weight:600; color:var(--s12); font-size:0.9rem;">' + cSafeAuthorName + '</span>' +
                     '</div>' +
                     '<div class="comment-text-content" style="font-size:0.9rem; color:var(--s11); line-height:1.5; margin:0 0 8px; display: block; max-height: 130px; overflow: hidden; word-break: break-word;">' + renderContent(cc.content) + '</div>' +
                     '<div style="display:flex; gap:12px; font-size:0.8rem; color:var(--s9); align-items:center;">' +
                       '<span>' + formatTime(cc.created_at) + '</span>' +
-                      '<span id="upvote-btn-' + cc.id + '" style="cursor:pointer; transition:color 0.15s; ' + (cc.is_upvoted_by_me ? 'color:var(--b9); font-weight:bold;' : '') + '" onclick="window._toggleUpvote(\'' + cc.id + '\')">' +
-                        '<i class="ph ph-arrow-up" style="margin-right:4px;"></i><span id="upvote-count-' + cc.id + '">' + (cc.upvote_count || 0) + '</span></span>' +
+                      '<span id="upvote-btn-' + cSafeId + '" style="cursor:pointer; transition:color 0.15s; ' + (cc.is_upvoted_by_me ? 'color:var(--b9); font-weight:bold;' : '') + '" onclick="window._toggleUpvote(\'' + cSafeId + '\')">' +
+                        '<i class="ph ph-arrow-up" style="margin-right:4px;"></i><span id="upvote-count-' + cSafeId + '">' + (cc.upvote_count || 0) + '</span></span>' +
                     '</div>' +
                   '</div>' +
                 '</div>';

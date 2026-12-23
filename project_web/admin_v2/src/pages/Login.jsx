@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { User, Lock, KeyRound, UserPlus, LogIn } from 'lucide-react';
+import { User, Lock, KeyRound } from 'lucide-react';
 import logo from '../assets/logo.png';
 import { API_BASE_URL } from '../config/api';
 
@@ -48,7 +48,7 @@ export default function Login({ onLogin }) {
       } else {
         setError(data.error || (isRegistering ? 'Đăng ký thất bại.' : 'Đăng nhập thất bại.'));
       }
-    } catch (err) {
+    } catch {
       setError('Không thể kết nối đến máy chủ.');
     } finally {
       setLoading(false);

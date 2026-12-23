@@ -3,6 +3,8 @@ import sys
 import os
 import json
 import jwt
+import pytest
+import psycopg2
 from dotenv import load_dotenv
 
 load_dotenv('d:/Programming_language/project_web/backend_v2/.env')
@@ -17,23 +19,36 @@ from app import app
 from vectoria_api.config import JWT_SECRET_KEY
 from vectoria_api.database import get_db_connection, release_db_connection
 
+@pytest.mark.integration
 class TestIntegrationQuizSubmit(unittest.TestCase):
 
     def setUp(self):
         self.client = app.test_client()
         
         # Lấy một user thực tế tồn tại trong DB kèm token_version
-        conn = get_db_connection()
-        c = conn.cursor()
-        c.execute("SELECT id, token_version FROM users ORDER BY id ASC LIMIT 1;")
-        row = c.fetchone()
+        conn = None
+        c = None
+        try:
+            conn = get_db_connection()
+            c = conn.cursor()
+            c.execute("SELECT id, token_version FROM users ORDER BY id ASC LIMIT 1;")
+            row = c.fetchone()
+        except psycopg2.OperationalError as exc:
+            if os.environ.get("VECTORIA_REQUIRE_DB_TESTS") == "1":
+                raise
+            self.skipTest(f"PostgreSQL server is not reachable in offline test environment: {exc}")
+        finally:
+            if c is not None:
+                c.close()
+            if conn is not None:
+                release_db_connection(conn)
+
         if row:
             self.user_id = row[0]
             token_ver = row[1] if row[1] is not None else 1
         else:
             self.user_id = 1
             token_ver = 1
-        release_db_connection(conn)
         
         # Sinh token JWT hợp lệ kèm token_version
         self.token = jwt.encode({"user_id": self.user_id, "token_version": token_ver}, JWT_SECRET_KEY, algorithm="HS256")

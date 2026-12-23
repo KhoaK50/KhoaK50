@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { ShieldAlert, AlertTriangle, CheckCircle, XCircle, Edit, Trash, Lock, Filter } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { ShieldAlert, AlertTriangle, CheckCircle, XCircle, Edit, Lock, Filter } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 
 const API_BASE = API_BASE_URL;
@@ -13,7 +13,7 @@ export default function Moderation() {
   const [editModal, setEditModal] = useState({ isOpen: false, flagId: null, content: '' });
   const [warnModal, setWarnModal] = useState({ isOpen: false, flagId: null, message: '' });
 
-  const fetchFlags = async () => {
+  const fetchFlags = useCallback(async () => {
     setLoading(true);
     try {
       const token = localStorage.getItem('adminAuth');
@@ -40,11 +40,11 @@ export default function Moderation() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeTab, filterUserId]);
 
   useEffect(() => {
     fetchFlags();
-  }, [activeTab, filterUserId]);
+  }, [fetchFlags]);
 
   const handleAction = async (flagId, action, newContent = null) => {
     try {

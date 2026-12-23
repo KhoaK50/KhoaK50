@@ -15,7 +15,14 @@
   }
 
   function getApiBase() {
-    return window.App ? window.App.API_BASE : 'http://127.0.0.1:5000';
+    window.App = window.App || {};
+    if (!window.App.API_BASE) {
+      var h = window.location.hostname;
+      window.App.API_BASE = (h === '127.0.0.1' || h === 'localhost')
+        ? 'http://127.0.0.1:5000'
+        : 'https://visualization-rr5v.onrender.com';
+    }
+    return window.App.API_BASE;
   }
 
   function getCurrentLang() {

@@ -54,7 +54,7 @@ def _fmt_k(val, tol: float = 1e-9) -> str:
     try:
         expr = sp.sympify(val)
         return sp.latex(sp.simplify(expr))
-    except:
+    except Exception:
         return str(val)
 
 
@@ -320,7 +320,7 @@ def _solve_in_span(basis_vectors, target_vector, tol: float = 1e-10):
 def to_float(val, tol=1e-10):
     try:
         return float(val.evalf()) if hasattr(val, 'evalf') else float(val)
-    except:
+    except Exception:
         return 0.0
 
 def to_float_array(arr):

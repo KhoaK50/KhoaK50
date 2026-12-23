@@ -95,7 +95,7 @@ def format_number_pretty(x: float, tol: float = 1e-9) -> str:
             if f.denominator == 1:
                 return str(f.numerator)
             return f"\\frac{{{f.numerator}}}{{{f.denominator}}}"
-    except:
+    except (ValueError, TypeError, ZeroDivisionError, ArithmeticError):
         pass
 
     # 4. Căn bậc hai
@@ -122,7 +122,7 @@ def format_number_pretty(x: float, tol: float = 1e-9) -> str:
                 if num == -1:
                     return f"-\\frac{{\\sqrt{{{m}}}}}{{{den}}}"
                 return f"\\frac{{{num}\\sqrt{{{m}}}}}{{{den}}}"
-        except:
+        except (ValueError, TypeError, ZeroDivisionError, ArithmeticError):
             pass
 
     # 5. Fallback

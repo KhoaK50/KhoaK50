@@ -10,15 +10,10 @@ import {
   CheckCircle2, 
   Circle,
   Trash2,
-  Filter,
-  Layers,
   FileText,
-  Clock,
   RefreshCw,
-  AlertTriangle,
   ArrowRight,
-  BookOpen,
-  Code
+  BookOpen
 } from 'lucide-react';
 import { parseSingleQuestion, parseBatchQuestions } from '../utils/latexQuestionParser';
 import { API_BASE_URL } from '../config/api';

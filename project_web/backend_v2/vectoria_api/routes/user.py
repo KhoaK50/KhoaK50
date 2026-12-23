@@ -1,5 +1,8 @@
 import bleach
+from vectoria_api.core.errors import internal_error_response
 from vectoria_api.middleware.auth import token_required as bookmark_token_required
+from vectoria_api.middleware.rate_limit import limiter
+from vectoria_api.config import JWT_SECRET_KEY as SECRET_KEY
 import os
 from dotenv import load_dotenv
 
@@ -457,10 +460,32 @@ def is_strong_password(password):
         return False
     return True
 
+
+def _sanitize_display_name(raw_name):
+    return bleach.clean(str(raw_name or "").strip(), tags=[], strip=True)[:100].strip()
+
+
+def _issue_session_jwt(user_id, token_version):
+    return jwt.encode(
+        {
+            "user_id": user_id,
+            "token_version": token_version,
+            "exp": datetime.now(timezone.utc) + timedelta(days=7),
+        },
+        SECRET_KEY,
+        algorithm="HS256",
+    )
+
+
+ALLOWED_AVATAR_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
+
+
 user_bp = Blueprint("user", __name__)
 
 
 def init_user_db():
+    conn = None
+    c = None
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -524,10 +549,16 @@ def init_user_db():
             )
         ''')
         conn.commit()
-        release_db_connection(conn)
         print(">> [Database] Users, LoginHistory, AccountActivations & PasswordResets ready.")
     except Exception as e:
+        if conn is not None:
+            conn.rollback()
         print(f">> [Database Error - User DB] {e}")
+    finally:
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 import threading
 threading.Thread(target=init_user_db, daemon=True).start()
@@ -628,7 +659,6 @@ def process_device_login(c, user_id, display_name, email, language, request):
         """, (user_id, secure_token))
 
         # Mã JWT xác nhận thiết bị tin cậy (hạn 7 ngày)
-        from vectoria_api.config import JWT_SECRET_KEY as SECRET_KEY
         confirm_token = jwt.encode(
             {
                 "user_id": user_id, 
@@ -674,9 +704,10 @@ def process_device_login(c, user_id, display_name, email, language, request):
 
 # --- API ĐĂNG KÝ TÀI KHOẢN ---
 @user_bp.route("/api/register", methods=["POST"])
+@limiter.limit("10 per minute")
 def register():
-    data = request.get_json()
-    display_name = data.get("display_name")
+    data = request.get_json() or {}
+    display_name = _sanitize_display_name(data.get("display_name"))
     email = data.get("email")
     password = data.get("password")
     language = data.get("language", "vi")
@@ -747,7 +778,7 @@ def register():
     except psycopg2.IntegrityError:
         return jsonify({"status": "error", "message": tr_msg("Email này đã được sử dụng!")}), 400
     except Exception as e:
-        return jsonify({"status": "error", "message": f"System Error: {str(e)}"}), 500
+        return internal_error_response(e, envelope="status_message", context="user.register")
     finally:
         if 'conn' in locals():
             release_db_connection(conn)
@@ -788,7 +819,7 @@ def verify_account():
         conn.commit()
         return jsonify({"status": "success", "message": tr_msg("Tài khoản đã được kích hoạt thành công!")}), 200
     except Exception as e:
-        return jsonify({"status": "error", "message": f"System Error: {str(e)}"}), 500
+        return internal_error_response(e, envelope="status_message", context="user.verify_account")
     finally:
         if 'conn' in locals():
             release_db_connection(conn)
@@ -796,8 +827,9 @@ def verify_account():
 
 # --- API ĐĂNG NHẬP TÀI KHOẢN ---
 @user_bp.route("/api/login", methods=["POST"])
+@limiter.limit("15 per minute")
 def login():
-    data = request.get_json()
+    data = request.get_json() or {}
     email = data.get("email")
     password = data.get("password")
     language = data.get("language", "vi")
@@ -841,12 +873,7 @@ def login():
             conn.commit()
 
             # Trả về token JWT thực sự
-            from vectoria_api.config import JWT_SECRET_KEY as SECRET_KEY
-            real_token = jwt.encode(
-                {"user_id": user_id, "token_version": token_version, "exp": datetime.now(timezone.utc) + timedelta(days=7)},
-                SECRET_KEY, 
-                algorithm="HS256"
-            )
+            real_token = _issue_session_jwt(user_id, token_version)
 
             return jsonify({
                 "status": "success",
@@ -859,15 +886,16 @@ def login():
         else:
             return jsonify({"status": "error", "message": tr_msg("Email hoặc mật khẩu không đúng!")}), 401
     except Exception as e:
-        return jsonify({"status": "error", "message": f"System Error: {str(e)}"}), 500
+        return internal_error_response(e, envelope="status_message", context="user.login")
     finally:
         if 'conn' in locals(): release_db_connection(conn)
 
 
 # --- API QUÊN MẬT KHẨU ---
 @user_bp.route("/api/forgot-password", methods=["POST"])
+@limiter.limit("10 per minute")
 def forgot_password():
-    data = request.get_json()
+    data = request.get_json() or {}
     email = data.get("email")
     language = data.get("language", "vi")
 
@@ -931,7 +959,7 @@ def forgot_password():
 
         return jsonify({"status": "success", "message": tr_msg("Nếu email tồn tại, thư khôi phục đã được gửi.")}), 200
     except Exception as e:
-        return jsonify({"status": "error", "message": f"System Error: {str(e)}"}), 500
+        return internal_error_response(e, envelope="status_message", context="user.forgot_password")
     finally:
         if 'conn' in locals(): release_db_connection(conn)
 
@@ -974,7 +1002,7 @@ def reset_password():
         conn.commit()
         return jsonify({"status": "success", "message": tr_msg("Thay đổi mật khẩu thành công! Tài khoản đã được bảo vệ.")}), 200
     except Exception as e:
-        return jsonify({"status": "error", "message": f"System Error: {str(e)}"}), 500
+        return internal_error_response(e, envelope="status_message", context="user.reset_password")
     finally:
         if 'conn' in locals(): release_db_connection(conn)
 
@@ -990,7 +1018,6 @@ def confirm_device():
         return get_device_confirmation_page("invalid", None, FRONTEND_URL, lang), 400
 
     try:
-        from vectoria_api.config import JWT_SECRET_KEY as SECRET_KEY
         payload = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
         
         if payload.get("action") != "confirm_device":
@@ -1079,7 +1106,7 @@ def google_login():
         user_info = google_res.json()
         email = user_info.get("email")
         google_id = user_info.get("sub")
-        display_name = user_info.get("name", email.split('@')[0]) 
+        display_name = _sanitize_display_name(user_info.get("name")) or email.split('@')[0][:100] 
 
         conn = get_db_connection()
         c = conn.cursor()
@@ -1132,12 +1159,7 @@ def google_login():
         process_device_login(c, user_id, display_name, email, user_lang, request)
         conn.commit()
 
-        from vectoria_api.config import JWT_SECRET_KEY as SECRET_KEY
-        real_token = jwt.encode(
-            {"user_id": user_id, "token_version": token_version, "exp": datetime.now(timezone.utc) + timedelta(days=7)},
-            SECRET_KEY, 
-            algorithm="HS256"
-        )
+        real_token = _issue_session_jwt(user_id, token_version)
 
         return jsonify({
             "status": "success",
@@ -1149,7 +1171,7 @@ def google_login():
         }), 200
 
     except Exception as e:
-        return jsonify({"status": "error", "message": f"System Error: {str(e)}"}), 500
+        return internal_error_response(e, envelope="status_message", context="user.google_login")
     finally:
         if 'conn' in locals():
             release_db_connection(conn)
@@ -1209,7 +1231,7 @@ def manage_user_bookmarks(user_id):
             
         return jsonify({"success": True, "bookmarks": bookmarks}), 200
     except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="user.manage_user_bookmarks")
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): release_db_connection(conn)
@@ -1291,7 +1313,7 @@ def manage_bookmarks_jwt(user_id):
             
         return jsonify({"success": True, "bookmarks": bookmarks}), 200
     except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="user.manage_bookmarks_jwt")
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): release_db_connection(conn)
@@ -1321,7 +1343,7 @@ def get_user_history(user_id):
             
         return jsonify({"success": True, "history": history}), 200
     except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="user.get_user_history")
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): release_db_connection(conn)
@@ -1342,7 +1364,7 @@ def optimize_routing(user_id):
             "reasoning_notes": notes
         }), 200
     except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="user.get_routing_status")
 
 @user_bp.route("/api/user/routing/accept", methods=["POST"])
 @bookmark_token_required
@@ -1373,7 +1395,7 @@ def accept_routing(user_id):
         
         return jsonify({"success": True, "message": "Routing accepted"}), 200
     except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="user.accept_routing")
     finally:
         if 'c' in locals(): c.close()
         if 'conn' in locals(): release_db_connection(conn)
@@ -1405,7 +1427,7 @@ def rollback_routing(user_id):
         
         return jsonify({"success": True, "message": "Routing rolled back"}), 200
     except Exception as e:
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="user.rollback_routing")
     finally:
         if 'c' in locals(): c.close()
         if 'conn' in locals(): release_db_connection(conn)
@@ -1413,46 +1435,45 @@ def rollback_routing(user_id):
 from vectoria_api.core.cloudinary_service import upload_avatar_to_cloudinary
 
 @user_bp.route("/api/user/avatar", methods=["POST"])
-def upload_avatar():
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        return jsonify({"success": False, "message": "Missing or invalid token"}), 401
-    
-    token = auth_header.split(" ")[1]
-    try:
-        import os
-        from vectoria_api.config import JWT_SECRET_KEY as SECRET_KEY
-        payload = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
-        user_id = payload.get("user_id")
-    except Exception as e:
-        return jsonify({"success": False, "message": "Invalid token"}), 401
-
+@bookmark_token_required
+def upload_avatar(user_id):
     if "file" not in request.files:
         return jsonify({"success": False, "message": "No file uploaded"}), 400
-        
+
     file = request.files["file"]
-    if file.filename == "":
+    if not file.filename:
         return jsonify({"success": False, "message": "Empty file name"}), 400
-        
+
+    ext = file.filename.rsplit(".", 1)[1].lower() if "." in file.filename else ""
+    if ext not in ALLOWED_AVATAR_EXTENSIONS:
+        return jsonify({"success": False, "message": "Invalid image file type"}), 400
+
     secure_url = upload_avatar_to_cloudinary(file, user_id)
     if not secure_url:
         return jsonify({"success": False, "message": "Failed to upload to Cloudinary"}), 500
-        
-    # Update DB
+
+    conn = None
+    c = None
     try:
-        from psycopg2 import connect
-        from vectoria_api.config import DB_URL
-        conn = connect(DB_URL)
+        conn = get_db_connection()
         c = conn.cursor()
         c.execute("UPDATE users SET avatar_url = %s WHERE id = %s", (secure_url, user_id))
         conn.commit()
     except Exception as e:
-        print(f"Error updating avatar in DB: {e}")
-        return jsonify({"success": False, "message": "Failed to save avatar URL to database"}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(
+            e,
+            envelope="success_message",
+            default_message="Failed to save avatar URL to database",
+            context="user.upload_avatar",
+        )
     finally:
-        if 'c' in locals(): c.close()
-        if 'conn' in locals(): release_db_connection(conn)
-        
+        if c is not None:
+            c.close()
+        if conn is not None:
+            release_db_connection(conn)
+
     return jsonify({"success": True, "avatar_url": secure_url})
 
 @user_bp.route('/api/user/language', methods=['POST'])
@@ -1471,7 +1492,7 @@ def update_user_language(user_id):
         conn.commit()
         return jsonify({'success': True})
     except Exception as e:
-        return jsonify({'success': False, 'message': str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="user.update_language_pref")
     finally:
         if 'conn' in locals(): release_db_connection(conn)
 

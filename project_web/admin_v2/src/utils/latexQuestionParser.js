@@ -231,7 +231,7 @@ export function parseSingleQuestion(rawText) {
       });
     } else {
       // Kieu C: Tim cac moc [A-D]. hoac [A-D]) hoac \item[A.] hoac A.
-      const optRegex = /(?:^|\n)\s*(?:\\item\s*)?(\*?)\s*(?:\[|\()?([A-D])(?:\]|\)|\.|\:)\s*([\s\S]*?)(?=(?:\n\s*(?:\\item\s*)?\*?\s*(?:\[|\()?([A-D])(?:\]|\)|\.|\:))|$)/gi;
+      const optRegex = /(?:^|\n)\s*(?:\\item\s*)?(\*?)\s*(?:\[|\()?([A-D])(?:\]|\)|\.|:)\s*([\s\S]*?)(?=(?:\n\s*(?:\\item\s*)?\*?\s*(?:\[|\()?([A-D])(?:\]|\)|\.|:))|$)/gi;
       const matches = Array.from(text.matchAll(optRegex));
 
       if (matches.length >= 2) {

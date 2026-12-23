@@ -1,4 +1,3 @@
-import bleach
 from vectoria_api.config import JWT_SECRET_KEY
 import os
 from flask import Blueprint, request, jsonify
@@ -7,6 +6,7 @@ from vectoria_api.database import get_db_connection, release_db_connection
 
 from psycopg2.extras import RealDictCursor
 from vectoria_api.config import DB_URL, GEMINI_API_KEY
+from vectoria_api.core.errors import internal_error_response
 from vectoria_api.middleware.auth import token_required
 import jwt
 from google import genai
@@ -50,17 +50,20 @@ def check_profanity_and_mask(text):
 
 @comment_bp.route('/api/comment/topic/<topic_id>/lesson/<order_index>', methods=['GET'])
 def get_comments(topic_id, order_index):
+    conn = None
+    cursor = None
     try:
         # Extract optional user_id from token
         current_user_id = None
         auth_header = request.headers.get('Authorization')
         if auth_header and auth_header.startswith('Bearer '):
             token = auth_header.split(" ")[1]
-            try:
-                data = jwt.decode(token, JWT_SECRET_KEY, algorithms=["HS256"])
-                current_user_id = data.get('user_id')
-            except:
-                pass
+            if JWT_SECRET_KEY:
+                try:
+                    data = jwt.decode(token, JWT_SECRET_KEY, algorithms=["HS256"])
+                    current_user_id = data.get('user_id')
+                except jwt.PyJWTError:
+                    pass
                 
         sort_by = request.args.get('sort', 'latest')
         order_clause = "ORDER BY c.created_at DESC"
@@ -114,16 +117,17 @@ def get_comments(topic_id, order_index):
                 
         return jsonify({"success": True, "comments": root_comments}), 200
     except Exception as e:
-        print(f"Error fetching comments: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+        return internal_error_response(e, envelope="success_message", context="comment.get_comments")
     finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): release_db_connection(conn)
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @comment_bp.route('/api/comment', methods=['POST'])
 @token_required
 def create_comment(user_id):
-    data = request.json
+    data = request.json or {}
     topic_id = data.get('topic_id')
     order_index = data.get('order_index')
     content = data.get('content')
@@ -132,6 +136,8 @@ def create_comment(user_id):
     if not topic_id or not order_index or not content:
         return jsonify({"success": False, "message": "Missing required fields"}), 400
         
+    conn = None
+    cursor = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -159,8 +165,8 @@ def create_comment(user_id):
             ip_address = ip_address.split(',')[0].strip()
             
         def background_profanity_check(c_id, orig_content, u_id, ip_addr):
-            import psycopg2
-            from vectoria_api.config import DB_URL
+            local_conn = None
+            local_cursor = None
             try:
                 local_conn = get_db_connection()
                 local_cursor = local_conn.cursor()
@@ -185,11 +191,14 @@ def create_comment(user_id):
                     
                 local_conn.commit()
             except Exception as e:
-                if 'local_conn' in locals(): local_conn.rollback()
+                if local_conn is not None:
+                    local_conn.rollback()
                 print(f"Background profanity check failed: {e}")
             finally:
-                if 'local_cursor' in locals(): local_cursor.close()
-                if 'local_conn' in locals(): local_release_db_connection(conn)
+                if local_cursor is not None:
+                    local_cursor.close()
+                if local_conn is not None:
+                    release_db_connection(local_conn)
                 
         # Start thread
         import threading
@@ -203,22 +212,26 @@ def create_comment(user_id):
             "created_at": result['created_at'].isoformat()
         }), 201
     except Exception as e:
-        if 'conn' in locals(): conn.rollback()
-        print(f"Error creating comment: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_message", context="comment.create_comment")
     finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): release_db_connection(conn)
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            release_db_connection(conn)
 
 @comment_bp.route('/api/comment/upvote', methods=['POST'])
 @token_required
 def toggle_upvote(user_id):
-    data = request.json
+    data = request.json or {}
     comment_id = data.get('comment_id')
     
     if not comment_id:
         return jsonify({"success": False, "message": "Missing comment_id"}), 400
         
+    conn = None
+    cursor = None
     try:
         conn = get_db_connection()
         cursor = conn.cursor(cursor_factory=RealDictCursor)
@@ -243,9 +256,11 @@ def toggle_upvote(user_id):
             return jsonify({"success": True, "action": "added", "upvote_count": result['upvote_count']}), 200
             
     except Exception as e:
-        conn.rollback()
-        print(f"Error toggling upvote: {e}")
-        return jsonify({"success": False, "message": str(e)}), 500
+        if conn is not None:
+            conn.rollback()
+        return internal_error_response(e, envelope="success_message", context="comment.toggle_upvote")
     finally:
-        if 'cursor' in locals(): cursor.close()
-        if 'conn' in locals(): release_db_connection(conn)
+        if cursor is not None:
+            cursor.close()
+        if conn is not None:
+            release_db_connection(conn)
